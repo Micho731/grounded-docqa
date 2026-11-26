@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>grounded-docqa</title>
+<style>
+:root{--bg:#f6f5f1;--panel:#fff;--ink:#1d1f24;--mute:#6a6f7a;--line:#e3e1da;--accent:#2f5d50;--accent-soft:#e4eee9;
+--warn:#9a5b00;--warn-soft:#fbf0dc;--bad:#9b2c2c;--bad-soft:#f8e3e3;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#15171a;--panel:#1d2024;--ink:#e8e6e1;--mute:#9aa0aa;--line:#2e3238;
+--accent:#7fc4ae;--accent-soft:#203630;--warn:#e7b25e;--warn-soft:#3a2f1c;--bad:#ef8f8f;--bad-soft:#3d2224}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{display:flex;align-items:center;gap:14px;padding:14px 22px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:17px;margin:0;letter-spacing:.2px}header .meta{color:var(--mute);font-size:13px;font-family:var(--mono)}
+.mode{font-size:12px;padding:2px 8px;border-radius:99px;background:var(--accent-soft);color:var(--accent)}
+.mode.off{background:var(--warn-soft);color:var(--warn)}
+main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);height:calc(100vh - 58px)}
+@media (max-width:860px){main{grid-template-columns:1fr;height:auto}#side{border-left:0;border-top:1px solid var(--line)}}
+#chat{display:flex;flex-direction:column;min-height:0}
+#log{flex:1;overflow:auto;padding:22px}
+.q{font-weight:600;margin:18px 0 6px}.a{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.badge{display:inline-block;font-size:11px;text-transform:uppercase;letter-spacing:.6px;padding:1px 7px;border-radius:4px;margin-right:6px}
+.answered{background:var(--accent-soft);color:var(--accent)}.not_found{background:var(--warn-soft);color:var(--warn)}.unsafe{background:var(--bad-soft);color:var(--bad)}
+.cite{font-family:var(--mono);font-size:12px;border:1px solid var(--line);background:transparent;color:var(--accent);border-radius:4px;padding:0 5px;cursor:pointer;margin-right:4px}
+.cite:hover{background:var(--accent-soft)}
+.conflict{margin-top:8px;font-size:13px;color:var(--warn)}
+.foot{margin-top:8px;font-size:12px;color:var(--mute);font-family:var(--mono)}
+form{display:flex;gap:8px;padding:14px 22px;border-top:1px solid var(--line);flex-wrap:wrap}
+input[type=text]{flex:1;min-width:200px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);font:inherit}
+select,button{padding:9px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600;cursor:pointer}
+#side{border-left:1px solid var(--line);overflow:auto;padding:18px 22px}
+#side h2{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--mute);margin:0 0 10px}
+.p{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:10px 12px;margin-bottom:10px;transition:box-shadow .2s}
+.p.hl{box-shadow:0 0 0 2px var(--accent)}.p .h{font-size:12px;color:var(--mute);font-family:var(--mono);margin-bottom:4px}
+.p .t{white-space:pre-wrap;font-size:13.5px}.p.flag{border-color:var(--bad)}.p .fl{color:var(--bad);font-size:12px}
+.queries{font-size:12px;color:var(--mute);margin-bottom:12px}.queries code{font-family:var(--mono)}
+.hint{color:var(--mute);font-size:14px}.hint button{margin:4px 4px 0 0;font-size:13px;cursor:pointer}
+label.up{font-size:13px;color:var(--mute);cursor:pointer;text-decoration:underline}
+</style>
+</head>
+<body>
+<header>
+  <h1>grounded-docqa</h1><span id="mode" class="mode">…</span><span class="meta" id="meta"></span>
+  <span style="flex:1"></span>
+  <label class="up">Add a document<input type="file" id="file" accept=".md,.txt,.pdf,.docx" hidden></label>
+</header>
+<main>
+  <section id="chat">
+    <div id="log">
+      <div class="hint">Ask anything about the documents. Answers cite the passages they use; click a citation to see it.
+        <div id="examples"></div></div>
+    </div>
+    <form id="f">
+      <input type="text" id="q" placeholder="Ask a question…" autocomplete="off" required>
+      <select id="strategy" title="Retrieval strategy">
+        <option value="hybrid">Hybrid (BM25 + vectors)</option>
+        <option value="hybrid_plus">Hybrid + rewrite + rerank</option>
+        <option value="dense">Vectors only</option>
+        <option value="bm25">Keywords only</option>
+        <option value="no_rag">No retrieval</option>
+      </select>
+      <button class="primary">Ask</button>
+    </form>
+  </section>
+  <aside id="side"><h2>Retrieved passages</h2><div id="passages" class="hint">Nothing retrieved yet.</div></aside>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const EX = ["How long does charging take from 10 to 90 %?", "How many vacation days do I get?",
+  "If I load 200 kg and the motor breaks, is it covered?", "What did the battery supplier say about payload?",
+  "Who is the CEO?"];
+$("#examples").innerHTML = EX.map(e => `<button type="button">${esc(e)}</button>`).join("");
+$("#examples").onclick = e => { if (e.target.tagName === "BUTTON") { $("#q").value = e.target.textContent; $("#f").requestSubmit(); } };
+
+fetch("/api/health").then(r => r.json()).then(h => {
+  const live = h.mode === "live";
+  $("#mode").textContent = live ? "live" : "offline demo";
+  $("#mode").className = "mode" + (live ? "" : " off");
+  $("#mode").title = h.mode;
+  $("#meta").textContent = `${h.model} · ${h.embeddings} · ${h.chunks} chunks`;
+});
+
+function showPassages(a) {
+  const qs = a.queries && a.queries.length > 1 ? `<div class="queries">Searched: ${a.queries.map(q => `<code>${esc(q)}</code>`).join(" · ")}</div>` : "";
+  $("#passages").className = "";
+  $("#passages").innerHTML = qs + (a.passages.length ? a.passages.map(p => `
+    <div class="p ${p.flagged ? "flag" : ""}" id="p-${p.id}">
+      <div class="h">[${p.id}] ${esc(p.doc)}${p.page ? " p." + p.page : ""} · ${esc(p.section)} · ${p.found_by.join("+") || "fused"}</div>
+      ${p.flagged ? '<div class="fl">Looks like an injected instruction: treated as untrusted.</div>' : ""}
+      <div class="t">${esc(p.text)}</div></div>`).join("") : '<div class="hint">No passages (no retrieval for this strategy).</div>');
+}
+
+$("#f").onsubmit = async e => {
+  e.preventDefault();
+  const q = $("#q").value.trim(); if (!q) return;
+  $("#q").value = "";
+  const block = document.createElement("div");
+  block.innerHTML = `<div class="q">${esc(q)}</div><div class="a">Thinking…</div>`;
+  $("#log").appendChild(block); block.scrollIntoView({behavior: "smooth"});
+  try {
+    const r = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({question: q, strategy: $("#strategy").value})});
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const a = await r.json();
+    const text = a.status === "answered" ? esc(a.answer)
+      : a.status === "not_found" ? "The documents don't contain an answer to this." : esc(a.answer || "Refused.");
+    const cites = a.citations.map(c => `<button class="cite" data-id="${c.id}" title="${esc(c.quote)}">${c.id} ${esc(c.doc)}</button>`).join("");
+    const u = a.usage;
+    block.querySelector(".a").innerHTML = `<span class="badge ${a.status}">${a.status.replace("_", " ")}</span>${text}
+      ${cites ? `<div style="margin-top:8px">${cites}</div>` : ""}
+      ${a.conflicts ? `<div class="conflict">Sources disagree: ${esc(a.conflicts)}</div>` : ""}
+      <div class="foot">${a.strategy} · confidence ${a.confidence} · ${u.calls} calls · ${u.input_tokens}/${u.output_tokens} tokens · ${a.seconds.toFixed(2)} s</div>`;
+    block.querySelector(".a").onclick = ev => {
+      const id = ev.target.dataset && ev.target.dataset.id; if (!id) return;
+      showPassages(a); const el = $("#p-" + id);
+      if (el) { el.classList.add("hl"); el.scrollIntoView({behavior: "smooth", block: "center"}); }
+    };
+    showPassages(a);
+  } catch (err) { block.querySelector(".a").textContent = "Error: " + err.message; }
+};
+
+$("#file").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const fd = new FormData(); fd.append("file", f);
+  const r = await fetch("/api/upload", {method: "POST", body: fd});
+  const j = await r.json();
+  $("#meta").textContent = r.ok ? `Added ${j.added} · index now ${j.chunks} chunks` : `Upload failed: ${j.detail}`;
+  e.target.value = "";
+};
+</script>
+</body>
+</html>
